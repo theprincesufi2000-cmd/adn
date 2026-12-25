@@ -1,5 +1,4 @@
 name: Build Aden POS for Windows
-
 on:
   workflow_dispatch:
   push:
@@ -9,17 +8,13 @@ on:
       - '**/*.csproj'
       - '**/*.wxs'
       - '.github/workflows/build-windows.yml'
-
 permissions:
   contents: read
-
 jobs:
   build:
     runs-on: windows-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
+      - uses: actions/checkout@v4
       - name: Find and extract uploaded source ZIP (if present)
         shell: pwsh
         run: |
@@ -27,41 +22,51 @@ jobs:
           if ($archives.Count -gt 0) {
             Expand-Archive -LiteralPath $archives[0].FullName -DestinationPath "$env:RUNNER_TEMP\adenpos-source" -Force
             $project = Get-ChildItem -Path "$env:RUNNER_TEMP\adenpos-source" -Filter 'AdenPOS.csproj' -Recurse | Select-Object -First 1
-            if (-not $project) { throw 'AdenPOS.csproj was not found in the uploaded ZIP.' }
-            "PROJECT_DIR=$($project.Directory.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
           } else {
             $project = Get-ChildItem -Path $env:GITHUB_WORKSPACE -Filter 'AdenPOS.csproj' -Recurse | Select-Object -First 1
-            if (-not $project) { throw 'Upload AdenPOS_Final_Source.zip to the repository root, or commit the project source files.' }
-            "PROJECT_DIR=$($project.Directory.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
           }
-
-      - name: Set up .NET 8
-        uses: actions/setup-dotnet@v4
+          if (-not $project) { throw 'AdenPOS.csproj was not found.' }
+          "PROJECT_DIR=$($project.Directory.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
-
       - name: Restore and publish self-contained EXE
         shell: pwsh
         run: |
           dotnet restore "$env:PROJECT_DIR\AdenPOS.csproj"
           dotnet publish "$env:PROJECT_DIR\AdenPOS.csproj" -c Release -r win-x64 --self-contained true /p:PublishSingleFile=true -o "$env:GITHUB_WORKSPACE\out\publish"
-
-      - name: Install WiX Toolset v4 (no v7 OSMF prompt)
+          if ($LASTEXITCODE -ne 0) { throw 'dotnet publish failed.' }
+      - name: Install WiX Toolset v4
         shell: pwsh
         run: |
           dotnet tool install --global wix --version 4.0.5
           wix --version
-
+      - name: Generate WiX components for published files
+        shell: pwsh
+        run: |
+          $publish = "$env:GITHUB_WORKSPACE\out\publish"
+          $files = Get-ChildItem -LiteralPath $publish -File
+          if (-not ($files | Where-Object { $_.Name -eq 'AdenPOS.exe' })) { throw 'AdenPOS.exe was not produced.' }
+          $lines = [System.Collections.Generic.List[string]]::new()
+          $lines.Add('<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">')
+          $lines.Add('<Fragment><ComponentGroup Id="PublishFiles" Directory="INSTALLFOLDER">')
+          $i = 0
+          foreach ($file in $files) {
+            $i++
+            $source = [System.Security.SecurityElement]::Escape($file.FullName)
+            $lines.Add("<Component Id=`"PublishFile$i`" Guid=`"*`"><File Id=`"PublishFileItem$i`" Source=`"$source`" KeyPath=`"yes`" /></Component>")
+          }
+          $lines.Add('</ComponentGroup></Fragment></Wix>')
+          $lines -join "`n" | Set-Content -LiteralPath "$env:PROJECT_DIR\Installer\PublishFiles.wxs" -Encoding utf8
       - name: Build MSI installer
         shell: pwsh
         run: |
-          wix build "$env:PROJECT_DIR\Installer\Package.wxs" -arch x64 -d PublishDir="$env:GITHUB_WORKSPACE\out\publish" -o "$env:GITHUB_WORKSPACE\out\AdenPOS-Setup.msi"
-
+          wix build "$env:PROJECT_DIR\Installer\Package.wxs" "$env:PROJECT_DIR\Installer\PublishFiles.wxs" -arch x64 -o "$env:GITHUB_WORKSPACE\out\AdenPOS-Setup.msi"
+          if ($LASTEXITCODE -ne 0) { throw 'WiX MSI build failed.' }
       - name: Package downloadable files
         shell: pwsh
         run: |
           Compress-Archive -Path "$env:GITHUB_WORKSPACE\out\publish\*" -DestinationPath "$env:GITHUB_WORKSPACE\out\AdenPOS-Portable-x64.zip" -Force
-
       - name: Upload EXE, MSI and portable package
         uses: actions/upload-artifact@v4
         with:

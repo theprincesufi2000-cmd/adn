@@ -46,9 +46,11 @@ jobs:
           dotnet restore "$env:PROJECT_DIR\AdenPOS.csproj"
           dotnet publish "$env:PROJECT_DIR\AdenPOS.csproj" -c Release -r win-x64 --self-contained true /p:PublishSingleFile=true -o "$env:GITHUB_WORKSPACE\out\publish"
 
-      - name: Install WiX CLI
+      - name: Install WiX Toolset v4 (no v7 OSMF prompt)
         shell: pwsh
-        run: dotnet tool install --global wix
+        run: |
+          dotnet tool install --global wix --version 4.0.5
+          wix --version
 
       - name: Build MSI installer
         shell: pwsh
